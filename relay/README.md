@@ -78,7 +78,9 @@ With Spotify set up, lyrics work by themselves. When the clock asks `/sp.json?ly
 page is on), the relay:
 - looks the song up once on [LRCLIB](https://lrclib.net), a free and open lyrics database (no key);
 - prefers an uncensored upload (no starred-out words), then one with word timing;
-- keeps the result in KV for 30 days (`ly3:<track id>`);
+- romanises lyrics in other scripts (Indian scripts, Korean, Japanese kana, Cyrillic, Greek) when no romanised
+  upload exists, and marks them `r: 1`;
+- keeps the result in KV for 30 days (`ly4:<track id>`);
 - sends a small window of lines: the line before, the current line and the lines up to 8 s ahead.
 
 Fields:

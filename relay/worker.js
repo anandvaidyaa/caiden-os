@@ -436,13 +436,134 @@ async function accessToken(env, force) {
 // lyrics are looked up once and kept in KV for 30 days (a miss for 1 day). The clock gets only a small
 // window of lines around the playing position with each /sp.json, never the whole song.
 const LY_MEM = new Map();
-function parseLrc(t) {
+// ---------------------------------------------------------------- romanisation
+// The clock's fonts are A-Z only. When a song has no romanised upload, its lyrics are romanised here:
+// Indian scripts (Devanagari, Bengali, Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam share
+// one Unicode layout), Korean Hangul (Revised Romanization), Japanese kana (Hepburn), Cyrillic and Greek.
+// Chinese characters (and Japanese kanji) need a dictionary, so those lines stay unsupported.
+const IND_V = { 0x05: "a", 0x06: "aa", 0x07: "i", 0x08: "ee", 0x09: "u", 0x0a: "oo", 0x0b: "ri", 0x0c: "lri", 0x0d: "e", 0x0e: "e",
+  0x0f: "e", 0x10: "ai", 0x11: "o", 0x12: "o", 0x13: "o", 0x14: "au", 0x60: "ri", 0x61: "lri" };
+const IND_C = { 0x15: "k", 0x16: "kh", 0x17: "g", 0x18: "gh", 0x19: "n", 0x1a: "ch", 0x1b: "chh", 0x1c: "j", 0x1d: "jh", 0x1e: "ny",
+  0x1f: "t", 0x20: "th", 0x21: "d", 0x22: "dh", 0x23: "n", 0x24: "t", 0x25: "th", 0x26: "d", 0x27: "dh", 0x28: "n", 0x29: "n",
+  0x2a: "p", 0x2b: "ph", 0x2c: "b", 0x2d: "bh", 0x2e: "m", 0x2f: "y", 0x30: "r", 0x31: "r", 0x32: "l", 0x33: "l", 0x34: "zh",
+  0x35: "v", 0x36: "sh", 0x37: "sh", 0x38: "s", 0x39: "h", 0x58: "q", 0x59: "kh", 0x5a: "gh", 0x5b: "z", 0x5c: "r", 0x5d: "rh",
+  0x5e: "f", 0x5f: "y" };
+const IND_M = { 0x3e: "aa", 0x3f: "i", 0x40: "ee", 0x41: "u", 0x42: "oo", 0x43: "ri", 0x44: "ri", 0x45: "e", 0x46: "e", 0x47: "e",
+  0x48: "ai", 0x49: "o", 0x4a: "o", 0x4b: "o", 0x4c: "au", 0x57: "au", 0x62: "lri", 0x63: "lri" };
+const NUKTA = { k: "q", kh: "kh", g: "gh", j: "z", ph: "f", d: "r", dh: "rh", y: "y" };
+const INDIC = [0x0900, 0x0980, 0x0a00, 0x0a80, 0x0b00, 0x0b80, 0x0c00, 0x0c80, 0x0d00];
+const SCHWA_DROP = new Set([0x0900, 0x0a00, 0x0a80]);   // Hindi, Punjabi, Gujarati drop the final "a"
+
+function romaniseIndicWord(w) {
+  const cps = [...w].map((c) => c.codePointAt(0));
+  let out = "", pendingA = false, base = 0, aksharas = 0, gem = false;
+  for (let i = 0; i < cps.length; i++) {
+    const cp = cps[i], blk = cp & ~0x7f, o = cp - blk;
+    if (!INDIC.includes(blk)) { if (pendingA) out += "a"; pendingA = false; out += String.fromCodePoint(cp); continue; }
+    base = blk;
+    if (IND_C[o] !== undefined) {
+      if (pendingA) out += "a";
+      let c = IND_C[o];
+      if (cps[i + 1] - blk === 0x3c) { c = NUKTA[c] || c; i++; }                 // nukta
+      if (blk === 0x0b80 && o === 0x1a) c = "s";                                 // Tamil ச reads "s" more often
+      if (gem) { out += c[0]; gem = false; }                                     // Gurmukhi addak doubles
+      out += c; pendingA = true; aksharas++;
+    } else if (IND_M[o] !== undefined) { out += IND_M[o]; pendingA = false; }
+    else if (o === 0x4d) pendingA = false;                                        // virama
+    else if (IND_V[o] !== undefined) { if (pendingA) out += "a"; out += IND_V[o]; pendingA = false; aksharas++; }
+    else if (o === 0x01 || o === 0x02 || (blk === 0x0a00 && o === 0x70)) {
+      if (pendingA) out += "a";
+      out += blk === 0x0d00 && o === 0x02 ? "m" : blk === 0x0980 && o === 0x02 ? "ng" : "n";   // Malayalam, Bengali
+      pendingA = false;
+    }
+    else if (o === 0x03) { if (pendingA) out += "a"; out += "h"; pendingA = false; }
+    else if (blk === 0x0a00 && o === 0x71) { if (pendingA) out += "a"; pendingA = false; gem = true; }
+    else if (o === 0x64 || o === 0x65) { if (pendingA) out += "a"; out += "."; pendingA = false; }
+    else if (o >= 0x66 && o <= 0x6f) { if (pendingA) out += "a"; out += String(o - 0x66); pendingA = false; }
+    else if (o === 0x50) { out += "om"; pendingA = false; }
+  }
+  if (pendingA && !(SCHWA_DROP.has(base) && aksharas > 1)) out += "a";
+  if (SCHWA_DROP.has(base) && aksharas > 1) out = out.replace(/aa$/, "a").replace(/ee$/, "i");   // tera, piya, hindi
+  return out;
+}
+
+const HG_L = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
+const HG_V = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"];
+const HG_T = ["", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"];
+function romaniseHangul(cp) {
+  const s = cp - 0xac00, l = Math.floor(s / 588), v = Math.floor((s % 588) / 28), t = s % 28;
+  return HG_L[l] + HG_V[v] + HG_T[t];
+}
+
+const KANA = (() => {
+  const rows = "a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho ma mi mu me mo ya - yu - yo ra ri ru re ro wa wi - we wo"
+    .split(" ");
+  const m = {};
+  const plain = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもや-ゆ-よらりるれろわゐ-ゑを";
+  [...plain].forEach((c, i) => { if (c !== "-") m[c] = rows[i]; });
+  Object.assign(m, { ん: "n", が: "ga", ぎ: "gi", ぐ: "gu", げ: "ge", ご: "go", ざ: "za", じ: "ji", ず: "zu", ぜ: "ze", ぞ: "zo",
+    だ: "da", ぢ: "ji", づ: "zu", で: "de", ど: "do", ば: "ba", び: "bi", ぶ: "bu", べ: "be", ぼ: "bo", ぱ: "pa", ぴ: "pi", ぷ: "pu",
+    ぺ: "pe", ぽ: "po", ぁ: "a", ぃ: "i", ぅ: "u", ぇ: "e", ぉ: "o", ゔ: "vu" });
+  return m;
+})();
+const KANA_Y = { ゃ: "ya", ゅ: "yu", ょ: "yo" };
+function romaniseKana(chars) {
+  let out = "", gem = false;
+  for (let i = 0; i < chars.length; i++) {
+    let c = chars[i];
+    const cp = c.codePointAt(0);
+    if (cp >= 0x30a1 && cp <= 0x30f6) c = String.fromCodePoint(cp - 0x60);      // katakana -> hiragana
+    if (c === "っ") { gem = true; continue; }
+    if (c === "ー") { out += out.slice(-1); continue; }
+    let r = KANA[c];
+    if (r === undefined) { out += chars[i]; continue; }
+    const nx = chars[i + 1] && (chars[i + 1].codePointAt(0) >= 0x30a1 ? String.fromCodePoint(chars[i + 1].codePointAt(0) - 0x60) : chars[i + 1]);
+    if (KANA_Y[nx] && r.length > 1) {                                            // きゃ kya, しゃ sha
+      r = /^(sh|ch|j)/.test(r) ? r.slice(0, -1) + KANA_Y[nx].slice(1) : r.slice(0, -1) + KANA_Y[nx]; i++;
+    }
+    if (gem) { out += r.startsWith("ch") ? "t" : r[0]; gem = false; }
+    out += r;
+  }
+  return out;
+}
+
+const CYR = { а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "yo", ж: "zh", з: "z", и: "i", й: "y", к: "k", л: "l", м: "m", н: "n",
+  о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "kh", ц: "ts", ч: "ch", ш: "sh", щ: "shch", ъ: "", ы: "y", ь: "", э: "e",
+  ю: "yu", я: "ya", і: "i", ї: "yi", є: "ye", ґ: "g" };
+const GRK = { α: "a", β: "v", γ: "g", δ: "d", ε: "e", ζ: "z", η: "i", θ: "th", ι: "i", κ: "k", λ: "l", μ: "m", ν: "n", ξ: "x", ο: "o",
+  π: "p", ρ: "r", σ: "s", ς: "s", τ: "t", υ: "y", φ: "f", χ: "ch", ψ: "ps", ω: "o" };
+
+function romanise(s) {
+  s = String(s || "").normalize("NFC");
+  let out = "", kana = [];
+  const flushKana = () => { if (kana.length) { out += romaniseKana(kana); kana = []; } };
+  // Indian scripts word by word (the final-vowel rule needs the whole word)
+  s = s.replace(/[ऀ-ൿ]+/g, (w) => romaniseIndicWord(w));
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if ((cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x30a1 && cp <= 0x30fc)) { kana.push(ch); continue; }
+    flushKana();
+    if (cp >= 0xac00 && cp <= 0xd7a3) { out += romaniseHangul(cp); continue; }
+    const lo = ch.toLowerCase(), up = ch !== lo;
+    if ((lo === "υ" || lo === "ύ") && /o$/i.test(out)) { out += "u"; continue; }       // Greek ου
+    const r = CYR[lo] !== undefined ? CYR[lo] : GRK[lo.normalize("NFD")[0]];
+    if (r !== undefined) { out += up && r ? r[0].toUpperCase() + r.slice(1) : r; continue; }
+    if (ch === "、" || ch === "。") { out += ch === "、" ? "," : "."; continue; }
+    if (ch === "　") { out += " "; continue; }
+    out += ch;
+  }
+  flushKana();
+  // first letter of each line capitalised, as romanised uploads are written
+  return out.replace(/^\s*([a-z])/, (m, c) => m.slice(0, -1) + c.toUpperCase());
+}
+
+function parseLrc(t, tr) {
   const lines = [];
   for (const row of String(t || "").split(/\r?\n/)) {
     // one row can carry several times ("[00:12.00][00:45.00]chorus"): one line per time
     const m = row.match(/^((?:\[\d+:\d+(?:\.\d+)?\])+)\s*(.*)$/);
     if (!m) continue;
-    const text = fold(m[2], 64);
+    const text = fold(tr ? romanise(m[2]) : m[2], 64);
     for (const ts of m[1].matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g))
       lines.push([Math.round((+ts[1] * 60 + +ts[2]) * 1000), text]);
   }
@@ -493,9 +614,11 @@ function wordOffsets(text, line) {
   return out;
 }
 // Lines for the clock: [start, text, end] or [start, text, end, [word offsets]].
-function linesFrom(c) {
-  const lrc = parseLrc(c.syncedLyrics);
+// tr: romanise the text (and each timed word, so word timing still matches)
+function linesFrom(c, tr) {
+  const lrc = parseLrc(c.syncedLyrics, tr);
   const lf = c.lyricsfile ? parseLyricsfile(c.lyricsfile) : [];
+  if (tr) for (const L of lf) { L.text = romanise(L.text); for (const w of L.w) w.t = romanise(w.t); }
   if (lf.length) {
     const out = [];
     for (let i = 0; i < lf.length; i++) {
@@ -516,6 +639,12 @@ function latinLrc(c) {
   const latin = (t.match(/[\p{Script=Latin}]/gu) || []).length;
   return latin / t.length > 0.85;
 }
+// Not in Latin letters, but romanise() can turn it into them (no Chinese characters or kanji left over).
+function romanisable(c) {
+  const t = romanise(String((c && c.syncedLyrics) || "").replace(/\[[^\]]*\]/g, "")).replace(/[\s\d\p{P}]/gu, "");
+  if (t.length < 20) return false;
+  return (t.match(/[\p{Script=Latin}]/gu) || []).length / t.length > 0.9;
+}
 // Words starred out by the uploader ("f***", "s**t", "****").
 function censored(c) {
   const t = String((c && c.syncedLyrics) || "") + "\n" + String((c && c.lyricsfile) || "");
@@ -524,7 +653,7 @@ function censored(c) {
 async function lyricsFor(env, trackId, title, artist, album, durMs) {
   if (!trackId) return null;
   if (LY_MEM.has(trackId)) return LY_MEM.get(trackId);
-  const key = "ly3:" + trackId;   // ly3: uncensored uploads preferred (ly2 could hold starred-out words)
+  const key = "ly4:" + trackId;   // ly4: other scripts romanised here when no romanised upload exists
   let v = env.CAIDEN ? await env.CAIDEN.get(key, "json") : null;
   if (!v) {
     // k: 0 none, 1 synced, 2 instrumental, 3 lyrics without timing, 4 only in a script the clock can't show
@@ -543,14 +672,19 @@ async function lyricsFor(env, trackId, title, artist, album, durMs) {
         if (r2.ok) for (const c of (await r2.json()).slice(0, 20))
           if (Math.abs((+c.duration || 0) - durMs / 1000) <= 4) cands.push(c);
       }
-      // the words as written: uncensored first, then word timing
-      const latin = cands.filter(latinLrc);
-      const clean = latin.filter((c) => !censored(c));
-      const pool = clean.length ? clean : latin;
-      const best = pool.find((c) => c.hasWordSync && c.lyricsfile) || pool[0];
+      // the words as written: uncensored first, then word timing. A romanised upload (written by a person)
+      // beats romanising here; when there is none, other scripts are romanised (r: 1).
+      const pick = (list) => {
+        const clean = list.filter((c) => !censored(c));
+        const pool = clean.length ? clean : list;
+        return pool.find((c) => c.hasWordSync && c.lyricsfile) || pool[0];
+      };
+      const best = pick(cands.filter(latinLrc));
+      const native = best ? null : pick(cands.filter((c) => c.syncedLyrics && !latinLrc(c) && romanisable(c)));
       if (best) v = { k: 1, l: linesFrom(best) };
+      else if (native) v = { k: 1, r: 1, l: linesFrom(native, true) };
       else if (cands.some((c) => c.instrumental)) v = { k: 2 };
-      else if (cands.some((c) => c.syncedLyrics)) v = { k: 4 };
+      else if (cands.some((c) => c.syncedLyrics)) v = { k: 4 };   // e.g. Chinese: needs a dictionary
       else if (cands.some((c) => c.plainLyrics)) v = { k: 3 };
       if (env.CAIDEN) await env.CAIDEN.put(key, JSON.stringify(v), { expirationTtl: v.k ? 30 * 86400 : 86400 });
     } catch (e) { return { k: 0 }; }   // network trouble: try again with the next poll

@@ -155,6 +155,7 @@ title, which gets shortened with "…" if it doesn't fit. Nothing overlaps.
 
 | Version | Change |
 |---|---|
+| relay | Lyrics in other scripts romanised when no romanised upload exists (Indian scripts, Korean, Japanese kana, Cyrillic, Greek) |
 | 1.1.3 | Lyrics never run past the right edge: rows are measured, too-wide lines step down a font size, and a word still too long ends with "..." |
 | 1.1.2 | While a song plays, Spotify stays 3 rotation steps and Lyrics stays until the song ends (5 minutes at most) |
 | 1.1.1 | Fixed a crash when the Lyrics page laid out a line (a flash string read the wrong way) |
@@ -353,9 +354,12 @@ Turn it off under **Pages** on the settings page.
 2. **Choosing a version:** the relay prefers an **uncensored** upload: some uploaders star out words ("f***"), and
    the clock shows lyrics as written. Among those, it prefers one with **word timing** (LRCLIB's `lyricsfile`);
    otherwise it uses line timing (LRC).
-3. **Non-Latin scripts:** if the best version is in a script the clock's A–Z fonts can't show, for example
-   Devanagari, the relay looks for a romanised upload of the same song (same length within 4 s). Many Hindi songs
-   have one.
+3. **Other languages:** the clock's fonts are A–Z. For a song in another script the relay first looks for a
+   romanised upload of the same song (same length within 4 s), written by a person. If there is none, it
+   romanises the lyrics itself, keeping word timing:
+   - Indian scripts: Hindi and Marathi (Devanagari), Punjabi (Gurmukhi), Gujarati, Bengali, Odia, Tamil, Telugu,
+     Kannada and Malayalam, spelt the way song lyrics usually are ("Kesariya tera ishq hai piya");
+   - Korean (Revised Romanization), Japanese kana (Hepburn), Russian and other Cyrillic, Greek.
 4. **Sending lines:** with every Spotify check, the relay sends a small window of lines. It covers the line
    before, the current line and the lines up to 8 s ahead, 6 lines at most, under 1 KB. The clock never holds
    the whole song.
@@ -402,7 +406,9 @@ A, the Kinetic Poster, was chosen and refined. It cost the least to animate, and
 
 ### Limits
 
-- **Fonts are A–Z only.** Songs available only in other scripts show "Lyrics in another script".
+- **Fonts are A–Z only.** Chinese, and Japanese lines written in kanji, can't be romanised without a dictionary,
+  so those songs show "Lyrics in another script". Romanisation done by the relay follows simple rules, so a word
+  can be spelt differently from how a fan would write it.
 - **Coverage depends on LRCLIB.** Unknown songs show the title poster. Podcasts never show lyrics.
 - **Very fast rap** can sit on the last line the clock has for about half a second at times, until the next check.
 - **Network drops:** if the Wi-Fi drops, the page keeps the last lines it received until the relay answers again.
